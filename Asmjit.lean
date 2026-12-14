@@ -28,6 +28,15 @@ def syscall : List UInt8 := [0x0F, 0x05]
 def ret : List UInt8 := [0xC3]
 /-- A leaf returning `imm` in eax: `mov eax, imm; ret`. -/
 def retImm32 (imm : UInt32) : List UInt8 := movImm32 .eax imm ++ ret
+/-- `mov eax, edi` (copy the SysV first integer argument into the accumulator). -/
+def movEaxEdi : List UInt8 := [0x89, 0xF8]
+/-- `and eax, imm32`. -/  def andImm32 (i : UInt32) : List UInt8 := 0x25 :: u32le i
+/-- `or eax, imm32`. -/   def orImm32  (i : UInt32) : List UInt8 := 0x0D :: u32le i
+/-- `xor eax, imm32`. -/  def xorImm32 (i : UInt32) : List UInt8 := 0x35 :: u32le i
+/-- `add eax, imm32`. -/  def addImm32 (i : UInt32) : List UInt8 := 0x05 :: u32le i
+/-- `sub eax, imm32`. -/  def subImm32 (i : UInt32) : List UInt8 := 0x2D :: u32le i
+/-- `shl eax, imm8`. -/   def shlImm8  (i : UInt8)  : List UInt8 := [0xC1, 0xE0, i]
+/-- `shr eax, imm8`. -/   def shrImm8  (i : UInt8)  : List UInt8 := [0xC1, 0xE8, i]
 
 /-- A Linux x86-64 `exit(code)` leaf: edi = code; eax = 60 (sys_exit); syscall. -/
 def exitCode (code : UInt32) : List UInt8 :=
