@@ -63,6 +63,12 @@ def loadLocal (off : UInt32) : List UInt8 := [0x8B, 0x85] ++ u32le (0 - off)
 def storeLocal (off : UInt32) : List UInt8 := [0x89, 0x85] ++ u32le (0 - off)
 /-- `mov rdx, [rbp - off]` (64-bit pointer load into rdx). -/
 def loadPtrRdx (off : UInt32) : List UInt8 := [0x48, 0x8B, 0x95] ++ u32le (0 - off)
+/-- JIT calling convention: rdi = pointer to a u64 argv. Load param `i` into its 32/64-bit slot:
+    `mov rax, [rdi + 8*i]; mov [rbp - off], rax`. -/
+def loadParamToSlot (i : UInt32) (off : UInt32) : List UInt8 :=
+  [0x48, 0x8B, 0x87] ++ u32le (8 * i) ++ [0x48, 0x89, 0x85] ++ u32le (0 - off)
+/-- `neg eax`. -/
+def negEax : List UInt8 := [0xF7, 0xD8]
 
 def movEcxEax : List UInt8 := [0x89, 0xC1]      -- mov ecx, eax
 def pushRax   : List UInt8 := [0x50]
@@ -129,7 +135,8 @@ def jitCall (code : List UInt8) : UInt64 := jitCallRaw ⟨code.toArray⟩
 /-- Run emitted bytes in-process passing SysV integer args: `scalars` then buffer pointers
     (buffers are the trailing parameters in every kernel function). Buffers are mutated in place. -/
 @[extern "lean_anvil_jit_run"]
-opaque jitRun (code : ByteArray) (scalars : Array UInt32) (bufs : Array ByteArray) : UInt64
+opaque jitRun (code : ByteArray) (argv : Array UInt32) (bufs : Array ByteArray)
+    (bufPos : Array UInt32) : UInt64
 
 
 
