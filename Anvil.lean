@@ -41,6 +41,50 @@ def movEaxEdi : List UInt8 := [0x89, 0xF8]
 /-- A Linux x86-64 `exit(code)` leaf: edi = code; eax = 60 (sys_exit); syscall. -/
 def exitCode (code : UInt32) : List UInt8 :=
   movImm32 .edi code ++ movImm32 .eax 60 ++ syscall
+
+/-! ### Wider set for compiling a full function (SysV; eax = accumulator, 64-bit for pointers). -/
+inductive R64 | rax | rcx | rdx | rbx | rsp | rbp | rsi | rdi | r8 | r9
+  deriving Repr, DecidableEq
+def R64.num : R64 → UInt8
+  | .rax=>0 | .rcx=>1 | .rdx=>2 | .rbx=>3 | .rsp=>4 | .rbp=>5 | .rsi=>6 | .rdi=>7 | .r8=>0 | .r9=>1
+def R64.rex : R64 → Bool | .r8 | .r9 => true | _ => false
+
+def prologue (frame : UInt32) : List UInt8 :=
+  [0x55, 0x48, 0x89, 0xE5, 0x48, 0x81, 0xEC] ++ u32le frame   -- push rbp; mov rbp,rsp; sub rsp,frame
+def epilogue : List UInt8 := [0x48, 0x89, 0xEC, 0x5D, 0xC3]   -- mov rsp,rbp; pop rbp; ret
+
+/-- `mov [rbp - off], <arg reg64>` — spill an incoming 64-bit argument to its slot. -/
+def spillArg (r : R64) (off : UInt32) : List UInt8 :=
+  let rex : UInt8 := if r.rex then 0x4C else 0x48
+  [rex, 0x89, 0x85 ||| (r.num <<< (3 : UInt8))] ++ u32le (0 - off)
+/-- `mov eax, [rbp - off]` (32-bit local load). -/
+def loadLocal (off : UInt32) : List UInt8 := [0x8B, 0x85] ++ u32le (0 - off)
+/-- `mov [rbp - off], eax` (32-bit local store). -/
+def storeLocal (off : UInt32) : List UInt8 := [0x89, 0x85] ++ u32le (0 - off)
+/-- `mov rdx, [rbp - off]` (64-bit pointer load into rdx). -/
+def loadPtrRdx (off : UInt32) : List UInt8 := [0x48, 0x8B, 0x95] ++ u32le (0 - off)
+
+def movEcxEax : List UInt8 := [0x89, 0xC1]      -- mov ecx, eax
+def pushRax   : List UInt8 := [0x50]
+def popRax    : List UInt8 := [0x58]
+def popRcx    : List UInt8 := [0x59]
+/-- ALU `op eax, ecx`. -/
+def addEaxEcx : List UInt8 := [0x01, 0xC8]
+def subEaxEcx : List UInt8 := [0x29, 0xC8]
+def andEaxEcx : List UInt8 := [0x21, 0xC8]
+def orEaxEcx  : List UInt8 := [0x09, 0xC8]
+def xorEaxEcx : List UInt8 := [0x31, 0xC8]
+def imulEaxEcx: List UInt8 := [0x0F, 0xAF, 0xC1]
+def shlEaxCl  : List UInt8 := [0xD3, 0xE0]
+def shrEaxCl  : List UInt8 := [0xD3, 0xE8]
+def cmpEaxEcx : List UInt8 := [0x39, 0xC8]
+def testEaxEax: List UInt8 := [0x85, 0xC0]
+def seteAlZx  : List UInt8 := [0x0F, 0x94, 0xC0, 0x0F, 0xB6, 0xC0]  -- sete al; movzx eax,al
+def setbAlZx  : List UInt8 := [0x0F, 0x92, 0xC0, 0x0F, 0xB6, 0xC0]  -- setb al; movzx eax,al
+/-- `mov eax, [rdx + rax*4]` (u32 array load; index in eax, base in rdx). -/
+def loadIdx   : List UInt8 := [0x8B, 0x04, 0x82]
+/-- `mov [rdx + rax*4], ecx` (u32 array store; index in eax, base in rdx, value in ecx). -/
+def storeIdx  : List UInt8 := [0x89, 0x0C, 0x82]
 end X64
 
 /-! ## ELF64 executable writer (Linux, static, one PT_LOAD R+X segment). -/
@@ -81,6 +125,47 @@ def elf64Exec (code : List UInt8) : ByteArray :=
 @[extern "lean_anvil_jit_call"]
 opaque jitCallRaw (code : ByteArray) : UInt64
 def jitCall (code : List UInt8) : UInt64 := jitCallRaw ⟨code.toArray⟩
+
+/-- Run emitted bytes in-process passing SysV integer args: `scalars` then buffer pointers
+    (buffers are the trailing parameters in every kernel function). Buffers are mutated in place. -/
+@[extern "lean_anvil_jit_run"]
+opaque jitRun (code : ByteArray) (scalars : Array UInt32) (bufs : Array ByteArray) : UInt64
+
+
+
+/-! ## A tiny label assembler (two-pass) for branches and loops. -/
+inductive Item
+  | raw   : List UInt8 → Item   -- literal bytes
+  | label : Nat → Item          -- a jump target id
+  | jmp   : Nat → Item          -- jmp rel32  (E9)
+  | jz    : Nat → Item          -- jz  rel32  (0F 84)
+
+def Item.size : Item → Nat
+  | .raw b => b.length | .label _ => 0 | .jmp _ => 5 | .jz _ => 6
+
+/-- Resolve labels to byte offsets, then emit, patching rel32 = target - (here + len). -/
+def rel32 (tgt here len : Nat) : UInt32 :=
+  UInt32.ofNat (((tgt : Int) - (here + len) + 4294967296).toNat % 4294967296)
+
+def assemble (items : List Item) : List UInt8 := Id.run do
+  -- pass 1: label positions
+  let mut pos := 0
+  let mut labels : List (Nat × Nat) := []
+  for it in items do
+    match it with | .label n => labels := (n, pos) :: labels | _ => pure ()
+    pos := pos + it.size
+  -- pass 2: emit
+  let mut out : List UInt8 := []
+  let mut here := 0
+  for it in items do
+    let len := it.size
+    match it with
+    | .raw b => out := out ++ b
+    | .label _ => pure ()
+    | .jmp n => out := out ++ (0xE9 :: u32le (rel32 ((labels.lookup n).getD 0) here len))
+    | .jz n => out := out ++ ([0x0F, 0x84] ++ u32le (rel32 ((labels.lookup n).getD 0) here len))
+    here := here + len
+  return out
 
 /-! ## Container templates (lift and replace)
 
