@@ -1,9 +1,9 @@
-# lean-asmjit
+# lean-anvil
 
 Emit machine code and native executables from Lean — the inverse of
 [`fire/lean-capstone`](https://github.com/fire/lean-capstone). lean-capstone
 *decodes* bytes into instructions for any architecture Capstone understands
-(amd64, arm64, riscv64, …); lean-asmjit *encodes* instructions into bytes and
+(amd64, arm64, riscv64, …); lean-anvil *encodes* instructions into bytes and
 wraps them into runnable programs, both ahead-of-time (object/executable files)
 and just-in-time (into executable memory), the way [asmjit](https://asmjit.com)
 does in C++.
@@ -15,11 +15,13 @@ artifact, and the decoder is the independent oracle.
 
 ## Status
 
-- **amd64 encoder** (`Asmjit.X64`): `mov r32, imm32`, `syscall`, `ret`, and the
+- **amd64 encoder** (`Anvil.X64`): `mov r32, imm32`, `syscall`, `ret`, and the
   `exit(code)` / `return imm` leaves built from them. Growing.
-- **AOT** (`Asmjit.elf64Exec`): writes a static Linux x86-64 ELF with one R+X
-  `PT_LOAD` segment. Runs; `./a.out` exits with the emitted code.
-- **JIT** (`Asmjit.jitCall`, `ffi/jit.c`): asmjit's `JitRuntime` model — `mmap`
+- **AOT, lift-and-replace** (`Anvil.Template`): rather than serialise ELF/PE/Mach-O
+  by hand, carry a real binary's header as a template (`templates/`), splice the
+  emitted code in, and patch the size fields. The Linux x86-64 ELF template runs;
+  `./a.out` exits with the emitted code. `elf64Exec` is kept only to mint a template.
+- **JIT** (`Anvil.jitCall`, `ffi/jit.c`): asmjit's `JitRuntime` model — `mmap`
   a page RW, copy the bytes, `mprotect` to R+X (never W+X at once), clear the
   i-cache (needed on arm64/riscv64), call as `uint64_t(*)(void)`, `munmap`.
 - **Round-trip oracle**: `demo` emits, decodes with Capstone, and prints both.

@@ -2,7 +2,7 @@
     to follow) and wrap it into native executables (Linux ELF now; Win64 PE and macOS Mach-O later).
     Correctness is checked against lean-capstone: emitted bytes must decode back to the intended
     instructions (a machine-code round-trip, self-hosting one level below the C printer). -/
-namespace Asmjit
+namespace Anvil
 
 /-! ## Little-endian byte emission -/
 def u16le (n : UInt16) : List UInt8 := [n.toUInt8, (n >>> 8).toUInt8]
@@ -78,8 +78,47 @@ def elf64Exec (code : List UInt8) : ByteArray :=
   ⟨(eh ++ ph ++ code).toArray⟩
 
 /-! ## JIT: run emitted bytes in-process (asmjit JitRuntime model, via FFI). -/
-@[extern "lean_asmjit_jit_call"]
+@[extern "lean_anvil_jit_call"]
 opaque jitCallRaw (code : ByteArray) : UInt64
 def jitCall (code : List UInt8) : UInt64 := jitCallRaw ⟨code.toArray⟩
 
-end Asmjit
+/-! ## Container templates (lift and replace)
+
+    Rather than synthesise ELF/PE/Mach-O headers field by field, carry a real binary's header
+    bytes as a template, splice the emitted code in where the code goes, and patch the few size
+    fields. `elf64Exec` below is kept only to *mint* a template once; the shipping path is
+    `Template.link`, which lifts a checked-in template and replaces its code. New formats (Win64
+    PE, macOS Mach-O) then need a template file, not a new writer. -/
+structure Template where
+  /-- Header bytes that precede the code (the "cave" is filled by `link`). -/
+  header        : ByteArray
+  /-- Virtual address at which the spliced code begins (entry / disasm base). -/
+  codeVAddr     : UInt64
+  /-- File offsets of u64 fields that must equal `header.size + code.length` (segment sizes). -/
+  u64SizeFields : List Nat
+  deriving Inhabited
+
+/-- Write `v` as little-endian u64 at `off` in `b`. -/
+def patchU64 (b : ByteArray) (off : Nat) (v : UInt64) : ByteArray := Id.run do
+  let mut b := b
+  for i in [0:8] do
+    b := b.set! (off + i) ((v >>> (8 * i).toUInt64).toUInt8)
+  return b
+
+/-- Lift the template and replace its code region with `code`, patching the size fields. -/
+def Template.link (t : Template) (code : List UInt8) : ByteArray :=
+  let total := (t.header.size + code.length).toUInt64
+  let hdr := t.u64SizeFields.foldl (fun b off => patchU64 b off total) t.header
+  hdr ++ ⟨code.toArray⟩
+
+/-- Load a template from a checked-in header file. -/
+def Template.ofFile (path : System.FilePath) (codeVAddr : UInt64)
+    (u64SizeFields : List Nat) : IO Template := do
+  return { header := (← IO.FS.readBinFile path), codeVAddr, u64SizeFields }
+
+/-- The Linux x86-64 ELF template: a 120-byte header (`elf64Exec []`), code at vaddr 0x400078,
+    with p_filesz/p_memsz (program-header offsets 32/40, i.e. file offsets 96/104) patched. -/
+def elfLinuxAmd64 (templatePath : System.FilePath := "templates/linux-amd64.elf") : IO Template :=
+  Template.ofFile templatePath 0x400078 [96, 104]
+
+end Anvil

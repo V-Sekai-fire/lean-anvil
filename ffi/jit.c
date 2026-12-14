@@ -5,7 +5,7 @@
 
 /* asmjit's JitRuntime model, minimal: map a page RW, copy the emitted bytes,
    flip it to R+X (never W+X at once), call it as uint64_t(*)(void), free. */
-uint64_t lean_asmjit_jit_call(lean_obj_arg code) {
+uint64_t lean_anvil_jit_call(lean_obj_arg code) {
   size_t n = lean_sarray_size(code);
   const uint8_t *p = lean_sarray_cptr(code);
   size_t pg = 4096, len = (n + pg - 1) & ~(pg - 1);

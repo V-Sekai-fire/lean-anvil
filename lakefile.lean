@@ -1,12 +1,12 @@
 import Lake
 open Lake DSL System
 
-package «lean-asmjit» where
+package «lean-anvil» where
 
 require «lean-capstone» from git
   "https://github.com/fire/lean-capstone.git" @ "HEAD"
 
-@[default_target] lean_lib Asmjit
+@[default_target] lean_lib Anvil
 
 -- JIT shim: mmap/mprotect/call emitted bytes in-process (asmjit JitRuntime model).
 target jitO pkg : FilePath := do
@@ -14,8 +14,8 @@ target jitO pkg : FilePath := do
   let src ← inputTextFile <| pkg.dir / "ffi" / "jit.c"
   buildO oFile src #["-I", (← getLeanIncludeDir).toString] #["-fPIC", "-O2"] "cc" getLeanTrace
 
-extern_lib libasmjitjit pkg := do
-  let name := nameToStaticLib "asmjitjit"
+extern_lib libanviljit pkg := do
+  let name := nameToStaticLib "anviljit"
   let o ← jitO.fetch
   buildStaticLib (pkg.staticLibDir / name) #[o]
 
